@@ -1,0 +1,10 @@
+{
+  "seeds": [
+    100,
+    101,
+    102
+  ],
+  "n_ponds": 6,
+  "days": 60,
+  "data": "SIMULATED"
+}
