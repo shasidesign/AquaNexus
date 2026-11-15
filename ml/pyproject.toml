@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aquasentinel-ml"
+version = "0.1.0"
+description = "Self-calibrating anomaly detection for pond water quality"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "pandas>=2.1", "scikit-learn>=1.4", "scipy>=1.11"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "matplotlib>=3.8"]
+
+[tool.setuptools.packages.find]
+include = ["aquasentinel_ml*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
