@@ -1,0 +1,100 @@
+from fastapi import APIRouter, Depends, HTTPException, Query
+from aquasentinel_ml.calibration import PondCalibrator
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import current_user, require_admin
+from ..models import Alert, Farm, Pond, Reading, User
+from ..schemas import IngestResult, PondCreate, PondOut, ReadingOut, ReadingsIn
+from ..services.audit import audit
+from ..services.engines import registry
+from ..services.ingest import ingest
+
+router = APIRouter(prefix="/ponds", tags=["ponds"])
+CHANNELS = {"temperature", "dissolved_oxygen", "ph", "ammonia_tan", "nh3_unionized", "do_sat_pct"}
+
+
+def _pond(db: Session, pond_id: int) -> Pond:
+    pond = db.get(Pond, pond_id)
+    if not pond:
+        raise HTTPException(404, "Pond not found")
+    return pond
+
+
+@router.post("", response_model=PondOut, status_code=201)
+def create_pond(body: PondCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    if not db.get(Farm, body.farm_id):
+        raise HTTPException(404, "Farm not found")
+    pond = Pond(farm_id=body.farm_id, name=body.name, species=body.species)
+    db.add(pond)
+    db.commit()
+    audit(db, admin, "pond.create", f"{pond.id}:{pond.name}")
+    return pond
+
+
+@router.get("", response_model=list[PondOut])
+def list_ponds(farm_id: int | None = None, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    q = select(Pond).order_by(Pond.id)
+    if farm_id:
+        q = q.where(Pond.farm_id == farm_id)
+    return db.scalars(q).all()
+
+
+@router.get("/{pond_id}", response_model=PondOut)
+def get_pond(pond_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    return _pond(db, pond_id)
+
+
+@router.post("/{pond_id}/readings", response_model=IngestResult)
+def post_readings(pond_id: int, body: ReadingsIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """Batch ingestion. Duplicates are skipped, invalid/missing readings are stored with a quality flag."""
+    return ingest(db, _pond(db, pond_id), body)
+
+
+@router.get("/{pond_id}/readings", response_model=list[ReadingOut])
+def get_readings(pond_id: int, limit: int = Query(192, ge=1, le=5000), db: Session = Depends(get_db),
+                 _: User = Depends(current_user)):
+    _pond(db, pond_id)
+    rows = db.scalars(select(Reading).where(Reading.pond_id == pond_id).order_by(Reading.ts.desc()).limit(limit)).all()
+    return list(reversed(rows))
+
+
+@router.get("/{pond_id}/status")
+def status(pond_id: int, db: Session = Depends(get_db), _: User = Depends(current_user)):
+    pond = _pond(db, pond_id)
+    latest = db.scalars(select(Reading).where(Reading.pond_id == pond_id).order_by(Reading.ts.desc()).limit(1)).first()
+    open_q = select(func.count()).select_from(Alert).where(Alert.pond_id == pond_id, Alert.kind == "water",
+                                                            Alert.status.in_(["open", "acknowledged"]))
+    open_n = db.scalar(open_q)
+    crit_n = db.scalar(open_q.where(Alert.severity == "critical"))
+    eng = registry.get(pond_id)
+    health = "no_data" if latest is None else "critical" if crit_n else "warning" if open_n else "ok"
+    return {
+        "pond_id": pond_id, "name": pond.name, "health": health, "open_alerts": open_n, "critical_open": crit_n,
+        "latest": None if latest is None else ReadingOut.model_validate(latest).model_dump(mode="json"),
+        "engine": {"ready": eng is not None, "detector": eng.detector.name if eng else None,
+                   "calibration_confidence": round(eng.calibrator.confidence(), 3) if eng else 0.0,
+                   "trained_on_samples": eng.n_fit_ if eng else 0, "gate_threshold": eng.gate_threshold if eng else None},
+    }
+
+
+@router.get("/{pond_id}/baseline")
+def baseline(pond_id: int, channel: str = "dissolved_oxygen", db: Session = Depends(get_db), _: User = Depends(current_user)):
+    """The learned 'normal' band per hour of day. Narrows as the pond's own history accumulates."""
+    _pond(db, pond_id)
+    if channel not in CHANNELS:
+        raise HTTPException(422, f"channel must be one of {sorted(CHANNELS)}")
+    eng = registry.get(pond_id)
+    cal = eng.calibrator if eng else PondCalibrator()
+    return {"channel": channel, "ready": eng is not None, "confidence": round(cal.confidence(), 3),
+            "band": cal.band(channel).round(3).to_dict(orient="records")}
+
+
+@router.post("/{pond_id}/retrain")
+def retrain(pond_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    eng = registry.fit_from_db(db, _pond(db, pond_id))
+    if eng is None:
+        raise HTTPException(409, "Not enough history yet to train (need at least one day of valid readings)")
+    audit(db, admin, "pond.retrain", str(pond_id))
+    return {"ready": True, "trained_on_samples": eng.n_fit_, "calibration_confidence": round(eng.calibrator.confidence(), 3)}
