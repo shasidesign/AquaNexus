@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "AquaSentinel",
+    "slug": "aquasentinel",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": { "supportsTablet": false, "bundleIdentifier": "com.aquasentinel.app" },
+    "android": { "package": "com.aquasentinel.app" }
+  }
+}
