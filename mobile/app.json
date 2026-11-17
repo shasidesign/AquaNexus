@@ -5,7 +5,16 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
-    "ios": { "supportsTablet": false, "bundleIdentifier": "com.aquasentinel.app" },
-    "android": { "package": "com.aquasentinel.app" }
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.aquasentinel.app"
+    },
+    "android": {
+      "package": "com.aquasentinel.app"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-status-bar"
+    ]
   }
 }
