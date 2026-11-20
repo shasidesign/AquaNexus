@@ -1,0 +1,10 @@
+history_days,method,injected_events,recall,unexplained_alerts_per_pond_week,missed_critical,median_delay_min
+1,static_threshold,34,0.941,62.86,0,0.0
+1,cal_iforest+verify,28,0.893,9.2,2,0.0
+1,cal_ae+verify,28,0.893,7.4,2,0.0
+3,static_threshold,36,1.0,62.21,0,0.0
+3,cal_iforest+verify,30,0.767,8.6,4,0.0
+3,cal_ae+verify,30,0.8,6.9,4,0.0
+7,static_threshold,38,0.947,60.64,1,0.0
+7,cal_iforest+verify,35,0.829,7.33,1,7.5
+7,cal_ae+verify,35,0.857,6.08,1,0.0

@@ -1,0 +1,10 @@
+history_days,method,ponds,water_alerts_per_pond_week,sensor_alerts_per_pond_week
+1,static_threshold,7,68.79,0.0
+1,cal_iforest+verify,5,12.1,29.8
+1,cal_ae+verify,5,10.0,29.8
+3,static_threshold,7,68.79,0.0
+3,cal_iforest+verify,5,11.0,29.8
+3,cal_ae+verify,5,9.3,29.8
+7,static_threshold,7,68.79,0.0
+7,cal_iforest+verify,6,8.75,25.17
+7,cal_ae+verify,6,7.58,25.17

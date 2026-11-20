@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .calibration import PondCalibrator
-from .config import RAW_CHANNELS, SpeciesProfile
+from .config import RAW_CHANNELS, VALID_RANGE, SpeciesProfile
 from .detectors import make_detector
 from .domain import add_domain_features
 from .verification import VerificationConfig, build_alerts, confirm, sensor_fault_mask
@@ -37,7 +37,7 @@ class ProcessResult:
 
 class PondEngine:
     def __init__(self, *, detector="iforest", mode="calibrated", use_gate=True, quantile=0.995,
-                gate_threshold=2.5, species=None, vcfg=None, prior_strength=12.0, seed=0, trim=0.05):
+                 gate_threshold=2.5, species=None, vcfg=None, prior_strength=12.0, seed=0, trim=0.05):
         assert mode in ("calibrated", "raw")
         self.mode, self.use_gate, self.gate_threshold = mode, use_gate, gate_threshold
         self.species = species or SpeciesProfile()
@@ -58,9 +58,20 @@ class PondEngine:
     def _prep(df: pd.DataFrame) -> pd.DataFrame:
         return add_domain_features(df.sort_values("timestamp").reset_index(drop=True))
 
+    @staticmethod
+    def _mask_invalid(df: pd.DataFrame) -> pd.DataFrame:
+        """Impossible readings (outside the physical range) are sensor faults: never train on them."""
+        out = df.copy()
+        for ch in RAW_CHANNELS:
+            lo, hi = VALID_RANGE[ch]
+            x = out[ch].to_numpy(float)
+            with np.errstate(invalid="ignore"):
+                out[ch] = np.where((x < lo) | (x > hi), np.nan, x)
+        return out
+
     # -- lifecycle --------------------------------------------------------
     def fit(self, history: pd.DataFrame) -> "PondEngine":
-        df = self._prep(history)
+        df = self._prep(self._mask_invalid(history))
         if self.mode == "calibrated":
             self.calibrator.fit(df)
         self.detector.fit(self._features(df))
@@ -80,7 +91,7 @@ class PondEngine:
         fault = sensor_fault_mask(df, cfg)
         confirmed = confirm(gated, fault, df, cfg)
         frame = pd.DataFrame({"timestamp": df["timestamp"], "score": score, "raw_flag": raw_flag,
-                            "gated_flag": gated, "fault": fault, "confirmed": confirmed})
+                              "gated_flag": gated, "fault": fault, "confirmed": confirmed})
         return ProcessResult(frame, build_alerts(df, confirmed, fault, cfg))
 
     # -- explainability + tuning -------------------------------------------

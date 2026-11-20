@@ -9,3 +9,5 @@ node_modules/
 .expo/
 dist/
 results/run.log
+data/
+data/
