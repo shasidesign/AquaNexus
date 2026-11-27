@@ -1,13 +1,33 @@
+﻿# Python
 __pycache__/
-*.pyc
-.pytest_cache/
+*.py[cod]
 *.egg-info/
+.pytest_cache/
+
+# Virtual environments and secrets
 .venv/
 .env
+
+# Databases and local data
 *.db
+data/
+results/run.log
+
+# Node / Expo
 node_modules/
 .expo/
 dist/
-results/run.log
-data/
-data/
+
+# Database backups - never commit
+aquasentinel_*.sql
+aquasentinel_*.dump
+
+# Local archives and temporary backups
+*.zip
+*.bak
+backup_mobile_*/
+multitenancy_patch/
+
+# Generated local inspection files
+openapi.json
+inspect_db.py

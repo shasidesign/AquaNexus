@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/*.db
+.env
+data
+results
+mobile
+docs

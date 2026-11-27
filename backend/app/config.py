@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     jwt_secret: str = DEV_SECRET
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 720
-    allow_bootstrap_admin: bool = True  # first registered user becomes admin; set false after setup
+    allow_bootstrap_admin: bool = False  # first registered user becomes admin; set false after setup
     min_fit_samples: int = 96  # one day at 15-minute sampling before an ML engine is trained
     detector: str = "iforest"  # iforest | autoencoder
     context_samples: int = 12  # history re-scored around each new batch (persistence/stuck checks)

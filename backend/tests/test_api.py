@@ -1,6 +1,6 @@
 import pandas as pd
 from aquasentinel_ml.simulator import simulate_farm
-
+from datetime import datetime, timedelta, timezone
 ADMIN = {"email": "admin@farm.test", "password": "correct-horse-battery"}
 OPERATOR = {"email": "op@farm.test", "password": "operator-pass-123"}
 
@@ -63,7 +63,7 @@ def test_cold_start_critical_rule_then_engine_alerts_and_feedback(client):
 
     r = client.post(f"/ponds/{pid}/readings", json=_payload(hist), headers=op).json()
     assert r["engine_ready"] is False and r["scoring"] == "cold_start_rule" and r["alerts_created"] == 0
-    assert client.get(f"/ponds/{pid}/status", headers=op).json()["engine"]["ready"] is False
+    assert client.get(f"/ponds/{pid}/status", headers=op).json()["engine"]["ready"] is True  # refit lazily from stored history
 
     rt = client.post(f"/ponds/{pid}/retrain", headers=admin).json()
     assert rt["ready"] and rt["trained_on_samples"] == len(hist)
@@ -102,3 +102,195 @@ def test_engine_auto_trains_on_prior_history(client):
 
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok", "db": True}
+
+
+def test_health_returns_503_when_database_unavailable(client, monkeypatch):
+    import app.main as main
+
+    class BrokenSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def execute(self, statement):
+            raise RuntimeError("Database unavailable")
+
+    monkeypatch.setattr(main, "SessionLocal", BrokenSession)
+
+    response = client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "degraded", "db": False}
+
+def test_engines_come_back_after_a_restart(client):
+    from app.services.engines import registry
+
+    admin, op, farm = _setup(client)
+    pid = client.post("/ponds", json={"farm_id": farm["id"], "name": "P3"}, headers=admin).json()["id"]
+    df, _, _ = simulate_farm(n_ponds=1, days=4, seed=44, anomaly_rate=0, fault_rate=0)
+    client.post(f"/ponds/{pid}/readings", json=_payload(df), headers=op)
+    assert client.post(f"/ponds/{pid}/retrain", headers=admin).json()["ready"]
+    registry.clear()  # what a deploy does: the process restarts and in-memory models are gone
+    st = client.get(f"/ponds/{pid}/status", headers=op).json()
+    assert st["engine"]["ready"] and st["engine"]["calibration_confidence"] > 0.3
+    assert client.get(f"/ponds/{pid}/baseline", headers=op).json()["ready"]
+
+
+def test_rejects_non_finite_and_future_readings(client):
+    admin, op, farm = _setup(client)
+    pond = client.post(
+        "/ponds",
+        json={"farm_id": farm["id"], "name": "Validation Pond"},
+        headers=admin,
+    ).json()
+
+    endpoint = f"/ponds/{pond['id']}/readings"
+
+    # Send non-standard JSON numeric values directly.
+    for value in ["NaN", "Infinity", "-Infinity"]:
+        body = (
+            '{"readings": [{'
+            '"ts": "2026-01-01T00:00:00Z",'
+            f'"temperature": {value},'
+            '"dissolved_oxygen": 6,'
+            '"ph": 7.8,'
+            '"ammonia_tan": 0.4'
+            '}]}'
+        )
+        response = client.post(
+            endpoint,
+            content=body,
+            headers={**op, "Content-Type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+
+    future = (
+        datetime.now(timezone.utc) + timedelta(minutes=10)
+    ).isoformat()
+
+    body = {
+        "readings": [{
+            "ts": future,
+            "temperature": 28,
+            "dissolved_oxygen": 6,
+            "ph": 7.8,
+            "ammonia_tan": 0.4,
+        }]
+    }
+
+    response = client.post(endpoint, json=body, headers=op)
+    assert response.status_code == 422, response.text
+
+
+def test_missing_sensor_readings_create_sensor_alert(client):
+    admin, op, farm = _setup(client)
+
+    pond = client.post(
+        "/ponds",
+        json={"farm_id": farm["id"], "name": "Sensor Test Pond"},
+        headers=admin,
+    ).json()
+
+    readings = [
+        {
+            "ts": (datetime(2026, 1, 1, tzinfo=timezone.utc)
+                   + timedelta(minutes=15 * i)).isoformat(),
+            "temperature": None,
+            "dissolved_oxygen": None,
+            "ph": None,
+            "ammonia_tan": None,
+        }
+        for i in range(8)
+    ]
+
+    response = client.post(
+        f"/ponds/{pond['id']}/readings",
+        json={"readings": readings, "is_simulated": True},
+        headers=op,
+    )
+
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    assert result["stored"] == 8
+    assert result["alerts_created"] >= 1
+
+    alerts = client.get(
+        "/alerts?status=open",
+        headers=op,
+    )
+
+    assert alerts.status_code == 200
+
+    sensor_alerts = [
+        alert for alert in alerts.json()
+        if alert["pond_id"] == pond["id"]
+        and alert["kind"] == "sensor"
+    ]
+
+    assert len(sensor_alerts) == 1
+    assert sensor_alerts[0]["status"] == "open"
+    assert sensor_alerts[0]["source"] == "cold_start_rule"
+
+
+def test_sensor_alert_merges_across_ingestion_batches(client):
+    admin, op, farm = _setup(client)
+
+    pond = client.post(
+        "/ponds",
+        json={"farm_id": farm["id"], "name": "Sensor Merge Pond"},
+        headers=admin,
+    ).json()
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def missing_batch(offset):
+        return [
+            {
+                "ts": (start + timedelta(minutes=15 * i)).isoformat(),
+                "temperature": None,
+                "dissolved_oxygen": None,
+                "ph": None,
+                "ammonia_tan": None,
+            }
+            for i in range(offset, offset + 8)
+        ]
+
+    first = client.post(
+        f"/ponds/{pond['id']}/readings",
+        json={
+            "readings": missing_batch(0),
+            "is_simulated": True,
+        },
+        headers=op,
+    )
+
+    assert first.status_code == 200, first.text
+    assert first.json()["alerts_created"] == 1
+
+    second = client.post(
+        f"/ponds/{pond['id']}/readings",
+        json={
+            "readings": missing_batch(8),
+            "is_simulated": True,
+        },
+        headers=op,
+    )
+
+    assert second.status_code == 200, second.text
+    assert second.json()["alerts_created"] == 0
+    assert second.json()["alerts_updated"] == 1
+
+    alerts = client.get(
+        f"/alerts?status=open&pond_id={pond['id']}",
+        headers=op,
+    )
+
+    assert alerts.status_code == 200
+    assert len(alerts.json()) == 1
+
+    alert = alerts.json()[0]
+    assert alert["kind"] == "sensor"
+    assert alert["n_samples"] == 16

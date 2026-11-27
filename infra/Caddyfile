@@ -1,0 +1,10 @@
+# SITE_ADDRESS is set in .env, for example 20-1-2-3.sslip.io (use your server's IP with dashes) or yourname.duckdns.org
+{$SITE_ADDRESS:localhost} {
+	encode gzip
+	reverse_proxy api:8000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+}

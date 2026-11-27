@@ -10,3 +10,4 @@ python-multipart>=0.0.9
 httpx>=0.27
 pytest>=8
 # aquasentinel-ml is installed from ../ml (see Dockerfile and Makefile)
+alembic>=1.13

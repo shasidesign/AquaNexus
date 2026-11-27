@@ -51,8 +51,20 @@ class EngineRegistry:
         df = load_df(db, pond.id, until=until)
         if len(df) < get_settings().min_fit_samples:
             return None
-        eng = PondEngine(detector=get_settings().detector).fit(df)
+        try:
+            eng = PondEngine(detector=get_settings().detector).fit(df)
+        except ValueError:  # e.g. too few usable rows after impossible readings are dropped
+            return None
         self._engines[pond.id] = eng
+        return eng
+
+    def get_or_fit(self, db: Session, pond_id: int) -> PondEngine | None:
+        """After a restart or deploy the in-memory engines are gone: rebuild from stored history on first use."""
+        eng = self._engines.get(pond_id)
+        if eng is None:
+            pond = db.get(Pond, pond_id)
+            if pond is not None:
+                eng = self.fit_from_db(db, pond)
         return eng
 
 
