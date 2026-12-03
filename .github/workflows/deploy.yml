@@ -1,10 +1,7 @@
-﻿name: deploy
+﻿
+name: deploy
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +9,6 @@ permissions:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Deploy over SSH
@@ -30,20 +26,11 @@ jobs:
           cd /opt/aquasentinel
 
           git pull --ff-only
-
-          # Build the new API image before running migrations.
           docker compose build api
-
-          # Ensure the database is running and healthy.
           docker compose up -d db
-
-          # Apply schema migrations before starting the API.
           docker compose run --rm api alembic upgrade head
-
-          # Start/recreate the application services.
           docker compose up -d api caddy
 
-          # Verify the API becomes healthy.
           for i in $(seq 1 24); do
             if curl -fsS http://127.0.0.1:8000/health; then
               echo
