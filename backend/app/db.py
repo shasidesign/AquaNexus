@@ -23,6 +23,10 @@ def _make_engine(url: str):
     if url.startswith("sqlite"):
         kw["connect_args"] = {"check_same_thread": False}
         if url in ("sqlite://", "sqlite:///:memory:"): kw["poolclass"] = StaticPool
+    elif url.startswith("postgresql"):
+        # The alert upsert locks a pond, then queries alerts in later statements.
+        # READ COMMITTED gives those statements a fresh snapshot after lock waits.
+        kw["isolation_level"] = "READ COMMITTED"
     return create_engine(url, pool_pre_ping=True, **kw)
 
 engine = _make_engine(get_settings().database_url)

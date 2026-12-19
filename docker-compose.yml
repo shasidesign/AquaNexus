@@ -1,5 +1,5 @@
-# Production-style stack: TimescaleDB + API + Caddy (automatic HTTPS).
-# Only Caddy is reachable from the internet (ports 80 and 443). The database has no published port.
+# Backend services share only a private network. Caddy and MQTT have distinct
+# ingress networks; the broker dashboard and API remain unpublished.
 services:
   db:
     image: timescale/timescaledb:latest-pg16
@@ -16,6 +16,8 @@ services:
       timeout: 5s
       retries: 12
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
 
   api:
     build:
@@ -24,17 +26,227 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      DEVICE_TOKEN_PEPPER: ${DEVICE_TOKEN_PEPPER:?set DEVICE_TOKEN_PEPPER in .env}
+      MQTT_CALLBACK_SECRET: ${MQTT_CALLBACK_SECRET:?set MQTT_CALLBACK_SECRET in .env}
+      MQTT_WORKER_USERNAME: ${MQTT_WORKER_USERNAME:-aquanexus-worker-v1}
+      MQTT_WORKER_PASSWORD: ${MQTT_WORKER_PASSWORD:?set MQTT_WORKER_PASSWORD in .env}
+      MQTT_MANAGEMENT_URL: http://broker:18083
+      MQTT_MANAGEMENT_KEY: ${MQTT_MANAGEMENT_KEY:?set MQTT_MANAGEMENT_KEY in .env}
+      MQTT_MANAGEMENT_SECRET: ${MQTT_MANAGEMENT_SECRET:?set MQTT_MANAGEMENT_SECRET in .env}
       ENVIRONMENT: ${ENVIRONMENT:-production}
       ALLOW_BOOTSTRAP_ADMIN: ${ALLOW_BOOTSTRAP_ADMIN:-false}
+      WEB_ALLOWED_ORIGINS: '${WEB_ALLOWED_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173","http://localhost:4173","http://127.0.0.1:4173"]}'
+      CRITICAL_DO_MG_L: ${CRITICAL_DO_MG_L:-2.0}
+      ENGINE_HISTORY_MAX_ROWS: ${ENGINE_HISTORY_MAX_ROWS:-50000}
     depends_on:
       db:
         condition: service_healthy
+      broker:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:8000:8000"   # reachable from the server itself only (health checks), not from the internet
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    cpus: 1.0
+    mem_limit: 1g
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend, web_ingress]
+
+  broker:
+    image: emqx/emqx-enterprise:6.3.3
+    hostname: broker.aquanexus.internal
+    environment:
+      EMQX_NODE__NAME: emqx@broker.aquanexus.internal
+      EMQX_NODE__COOKIE: ${MQTT_NODE_COOKIE:?set MQTT_NODE_COOKIE in .env}
+      EMQX_SECURITY_PROFILE: hardened
+      EMQX_AUTHENTICATION__1__HEADERS: '{"Content-Type":"application/json","Authorization":"Bearer ${MQTT_CALLBACK_SECRET:?set MQTT_CALLBACK_SECRET in .env}"}'
+      EMQX_AUTHORIZATION__SOURCES__1__HEADERS: '{"Content-Type":"application/json","Authorization":"Bearer ${MQTT_CALLBACK_SECRET:?set MQTT_CALLBACK_SECRET in .env}"}'
+    volumes:
+      - ./infra/emqx/base.hocon:/opt/emqx/etc/base.hocon:ro
+      - ${MQTT_CERT_DIR:?set MQTT_CERT_DIR in .env}:/run/mqtt-certs:ro
+      - emqxdata:/opt/emqx/data
+      - emqxlogs:/opt/emqx/log
+    secrets:
+      - emqx_api_keys
+    ports:
+      - "8883:8883"
+    healthcheck:
+      test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 6
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend, mqtt_ingress]
+
+  mqtt-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.mqtt_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
+      DEVICE_TOKEN_PEPPER: ${DEVICE_TOKEN_PEPPER:?set DEVICE_TOKEN_PEPPER in .env}
+      MQTT_BROKER_HOST: broker
+      MQTT_BROKER_PORT: "1884"
+      MQTT_WORKER_USERNAME: ${MQTT_WORKER_USERNAME:-aquanexus-worker-v1}
+      MQTT_WORKER_PASSWORD: ${MQTT_WORKER_PASSWORD:?set MQTT_WORKER_PASSWORD in .env}
+      MQTT_WORKER_CLIENT_ID: aquanexus-worker-v1
+      MQTT_SESSION_EXPIRY_SECONDS: "604800"
+      MQTT_WORKER_METRICS_HOST: 0.0.0.0
+      MQTT_WORKER_METRICS_PORT: "9101"
+    depends_on:
+      db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9101/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    cpus: 0.75
+    mem_limit: 512m
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  health-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.health_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
+      SENSOR_HEALTH_WORKER_INTERVAL_SECONDS: ${SENSOR_HEALTH_WORKER_INTERVAL_SECONDS:-60}
+      SENSOR_HEALTH_WORKER_BATCH_SIZE: ${SENSOR_HEALTH_WORKER_BATCH_SIZE:-200}
+      SENSOR_HEALTH_WINDOW_HOURS: ${SENSOR_HEALTH_WINDOW_HOURS:-24}
+      SENSOR_HEALTH_MIN_SAMPLES: ${SENSOR_HEALTH_MIN_SAMPLES:-8}
+      SENSOR_HEALTH_CALIBRATION_DUE_WARNING_DAYS: ${SENSOR_HEALTH_CALIBRATION_DUE_WARNING_DAYS:-14}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9102/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    cpus: 0.75
+    mem_limit: 512m
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  forecast-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.forecast_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
+      FORECAST_HORIZONS_HOURS: "${FORECAST_HORIZONS_HOURS:-[1,6,24]}"
+      FORECAST_HISTORY_DAYS: ${FORECAST_HISTORY_DAYS:-30}
+      FORECAST_HISTORY_MAX_ROWS: ${FORECAST_HISTORY_MAX_ROWS:-50000}
+      FORECAST_MIN_SAMPLES: ${FORECAST_MIN_SAMPLES:-96}
+      FORECAST_MIN_RIDGE_IMPROVEMENT: ${FORECAST_MIN_RIDGE_IMPROVEMENT:-0.05}
+      FORECAST_INTERVAL_LEVEL: ${FORECAST_INTERVAL_LEVEL:-0.9}
+      FORECAST_MIN_INTERVAL_COVERAGE: ${FORECAST_MIN_INTERVAL_COVERAGE:-0.75}
+      FORECAST_WORKER_INTERVAL_SECONDS: ${FORECAST_WORKER_INTERVAL_SECONDS:-300}
+      FORECAST_WORKER_BATCH_SIZE: ${FORECAST_WORKER_BATCH_SIZE:-10}
+      FORECAST_ARTIFACT_DIR: /var/lib/aquanexus/forecast-models
+      FORECAST_MODEL_RETRAIN_AFTER_HOURS: ${FORECAST_MODEL_RETRAIN_AFTER_HOURS:-24}
+    volumes:
+      - forecast_models:/var/lib/aquanexus/forecast-models
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9103/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    cpus: 1.0
+    mem_limit: 1g
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  risk-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.risk_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
+      RISK_WORKER_INTERVAL_SECONDS: ${RISK_WORKER_INTERVAL_SECONDS:-60}
+      RISK_WORKER_BATCH_SIZE: ${RISK_WORKER_BATCH_SIZE:-25}
+      RISK_HISTORY_HOURS: ${RISK_HISTORY_HOURS:-24}
+      RISK_HISTORY_MAX_ROWS: ${RISK_HISTORY_MAX_ROWS:-2000}
+      RISK_FORECAST_MAX_AGE_HOURS: ${RISK_FORECAST_MAX_AGE_HOURS:-36}
+      RISK_RECOVERY_ASSESSMENTS: ${RISK_RECOVERY_ASSESSMENTS:-3}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9104/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    cpus: 1.0
+    mem_limit: 768m
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.notification_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-aqua}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aquasentinel}
+      NOTIFICATION_WORKER_INTERVAL_SECONDS: ${NOTIFICATION_WORKER_INTERVAL_SECONDS:-5}
+      NOTIFICATION_WORKER_BATCH_SIZE: ${NOTIFICATION_WORKER_BATCH_SIZE:-50}
+      NOTIFICATION_LEASE_SECONDS: ${NOTIFICATION_LEASE_SECONDS:-120}
+      NOTIFICATION_RETRY_JITTER_SECONDS: ${NOTIFICATION_RETRY_JITTER_SECONDS:-5}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      SMTP_SSL: ${SMTP_SSL:-false}
+      SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
+      EXPO_PUSH_URL: ${EXPO_PUSH_URL:-https://exp.host/--/api/v2/push/send}
+      EXPO_RECEIPT_URL: ${EXPO_RECEIPT_URL:-https://exp.host/--/api/v2/push/getReceipts}
+      EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9105/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    cpus: 0.75
+    mem_limit: 512m
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
 
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9-alpine
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
     ports:
@@ -45,10 +257,30 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    cpus: 0.5
+    mem_limit: 256m
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend, web_ingress]
 
 volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  emqxdata:
+  emqxlogs:
+  forecast_models:
+
+networks:
+  backend:
+    internal: true
+  mqtt_ingress:
+    driver: bridge
+  web_ingress:
+    driver: bridge
+
+secrets:
+  emqx_api_keys:
+    file: ${EMQX_API_KEYS_FILE:?set EMQX_API_KEYS_FILE in .env}

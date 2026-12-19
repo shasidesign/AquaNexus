@@ -1,10 +1,10 @@
-﻿# AquaSentinel
+# AquaNexus
 
 **Smart aquaculture monitoring and water-quality risk detection.**
 
 AquaSentinel is a multi-tenant aquaculture monitoring platform designed to help fish farmers monitor pond water quality, identify abnormal conditions and respond to potential risks.
 
-The project combines a FastAPI backend, TimescaleDB, machine-learning analysis and a React Native mobile application.
+The project combines a FastAPI backend, TimescaleDB, machine-learning analysis, a React Native mobile application and a React web operations console.
 
 ## Project goals
 
@@ -73,11 +73,13 @@ Organizations, Farms, Ponds,
 Readings, Alerts and Audit Logs
 ```
 
-Production deployment uses Docker Compose with:
+Production deployment uses Docker Compose with TimescaleDB, the FastAPI API, Caddy, an EMQX MQTT broker and background workers for MQTT ingestion, sensor health, forecasting, pond risk and notifications.
 
-- TimescaleDB
-- FastAPI API
-- Caddy reverse proxy
+The current pond-intelligence data flow, safety rule, recovery model, API map,
+evaluation results and known limitations are documented in
+[Level 2 Pond Intelligence](docs/level2-intelligence.md). Forecasting,
+tenant-defined risk profiles, sensor health and alert orchestration are also
+described in their focused documents under `docs/`.
 
 PostgreSQL is not exposed through a public host port. Only the required HTTP and HTTPS entry points are publicly accessible.
 
@@ -225,9 +227,17 @@ Run the main test suites:
 python -m pytest -q .\ml
 python -m pytest -q .\backend
 npm --prefix .\mobile run typecheck
+npm --prefix .\web ci
+npm --prefix .\web test
+npm --prefix .\web run typecheck
+npm --prefix .\web run lint
+npm --prefix .\web run build
+npm --prefix .\web run test:e2e
 ```
 
-GitHub Actions runs ML tests, backend tests, mobile TypeScript checks and a Docker image build.
+The Playwright browser suite requires a running API on an isolated test database, a disposable seeded account/pond (and optional second-organization and warning-alert fixtures), and Chromium. See [web/README.md](web/README.md) for its environment variables and safe setup. Do not run it against production data.
+
+GitHub Actions runs ML and backend tests, mobile TypeScript checks, web tests/typecheck/lint/production build, and a Docker image build.
 
 ## Security and data isolation
 
@@ -245,11 +255,12 @@ Never commit passwords, JWT secrets, private keys, production environment files 
 
 - Real sensor hardware integration is not yet complete.
 - Login rate limiting is not implemented.
-- Per-device API keys are not implemented.
+- Physical probe readings cannot be attributed to individual sensor channels because the readings table has no sensor-channel foreign key.
 - Deployment currently targets a single server.
 - Off-site backup automation is not implemented.
 - Cloud disaster recovery has not been tested on a separate server.
-- Advanced forecasting, digital twins, computer vision and autonomous pond control are deferred beyond the first stable release.
+- Forecast and risk quality still require representative real-farm validation; the current ML evaluation is not a real-farm performance claim.
+- Web reading history is bounded to the latest 500 records because the API does not offer time filters or pagination.
 
 ## Development priorities
 
@@ -264,6 +275,9 @@ The immediate priority is a reliable V1:
 Advanced capabilities will be considered after the base release is stable.
 
 ## Documentation
+
+- [Web Console](web/README.md)
+- [Web Architecture](docs/web-architecture.md)
 
 - [Deployment Runbook](docs/deploy.md)
 - [Multi-tenancy Guide](backend/README_MULTITENANCY.md)

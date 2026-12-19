@@ -1,11 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from aquasentinel_ml.calibration import PondCalibrator
+from aquasentinel_ml.calibration import BASELINE_VERSION, PondCalibrator
+from aquasentinel_ml.engine import ENGINE_VERSION
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from ..db import get_db
+from ..config import get_settings
 from ..deps import active_organization_id, current_user, require_admin
 from ..models import Alert, Farm, Pond, Reading, User
-from ..schemas import IngestResult, PondCreate, PondOut, ReadingOut, ReadingsIn
+from ..schemas import IngestResult, PondCreate, PondOperationalPriorityUpdate, PondOut, ReadingOut, ReadingsIn
 from ..services.audit import audit
 from ..services.engines import registry
 from ..services.ingest import ingest
@@ -27,10 +29,24 @@ def create_pond(body: PondCreate, db: Session = Depends(get_db), admin: User = D
     farm = db.scalar(select(Farm).where(Farm.id == body.farm_id, Farm.organization_id == org_id))
     if farm is None:
         raise HTTPException(404, "Farm not found")
-    pond = Pond(farm_id=body.farm_id, name=body.name, species=body.species)
+    pond = Pond(farm_id=body.farm_id, name=body.name, species=body.species, life_stage=body.life_stage,
+                operational_priority=body.operational_priority)
     db.add(pond); db.flush()
     audit(db, admin, "pond.create", f"{pond.id}:{pond.name}", org_id)
     db.commit()
+    return pond
+
+
+@router.put("/{pond_id}/operational-priority", response_model=PondOut)
+def set_operational_priority(pond_id: int, body: PondOperationalPriorityUpdate,
+                             db: Session = Depends(get_db), admin: User = Depends(require_admin),
+                             org_id: int = Depends(active_organization_id)):
+    pond = _pond(db, pond_id, org_id)
+    prior = pond.operational_priority
+    pond.operational_priority = body.operational_priority
+    audit(db, admin, "pond.operational_priority", f"{pond_id}:{prior}->{pond.operational_priority}", org_id)
+    db.commit()
+    db.refresh(pond)
     return pond
 
 
@@ -70,7 +86,9 @@ def status(pond_id: int, db: Session = Depends(get_db), _: User = Depends(curren
     health = "no_data" if latest is None else "critical" if crit_n else "warning" if open_n else "ok"
     return {"pond_id": pond_id, "name": pond.name, "health": health, "open_alerts": open_n, "critical_open": crit_n,
             "latest": None if latest is None else ReadingOut.model_validate(latest).model_dump(mode="json"),
-            "engine": {"ready": eng is not None, "detector": eng.detector.name if eng else None,
+            "engine": {"ready": eng is not None, "version": ENGINE_VERSION,
+                       "critical_do_mg_l": eng.vcfg.do_critical if eng else get_settings().critical_do_mg_l,
+                       "detector": eng.detector.name if eng else None,
                        "calibration_confidence": round(eng.calibrator.confidence(), 3) if eng else 0.0,
                        "trained_on_samples": eng.n_fit_ if eng else 0, "gate_threshold": eng.gate_threshold if eng else None}}
 
@@ -82,7 +100,8 @@ def baseline(pond_id: int, channel: str = "dissolved_oxygen", db: Session = Depe
         raise HTTPException(422, f"channel must be one of {sorted(CHANNELS)}")
     eng = registry.get_or_fit(db, pond_id)
     cal = eng.calibrator if eng else PondCalibrator()
-    return {"channel": channel, "ready": eng is not None, "confidence": round(cal.confidence(), 3),
+    return {"channel": channel, "ready": eng is not None, "version": BASELINE_VERSION,
+            "confidence": round(cal.confidence(), 3),
             "band": cal.band(channel).round(3).to_dict(orient="records")}
 
 

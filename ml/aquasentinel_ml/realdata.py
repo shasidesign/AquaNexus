@@ -23,7 +23,9 @@ def _norm(name) -> str:
 _MATCHERS = {
     "timestamp": lambda n: n in ("createdat", "timestamp", "datetime", "date", "time") or n.startswith("createdat"),
     "temperature": lambda n: n.startswith("temp"),
-    "dissolved_oxygen": lambda n: n.startswith("dissolvedo") or n == "do",
+    # The referenced ThingSpeak exports contain the source typo
+    # "DISOLVED OXYGEN" in several files. Treat that header as an alias.
+    "dissolved_oxygen": lambda n: n.startswith(("dissolvedo", "disolvedo")) or n == "do",
     "ph": lambda n: n == "ph" or (n.startswith("ph") and not n.startswith("phos")),
     "ammonia_tan": lambda n: n.startswith("ammonia") or n.startswith("nh3") or n.startswith("nh4"),
 }
@@ -43,7 +45,7 @@ def load_sensor_csv(path, pond_id: str | None = None, step_minutes: int = SAMPLE
     filled values would look like a stuck sensor). Wall-clock time is kept (time-zone suffix dropped) because the
     daily cycle is tied to local time.
     """
-    raw = pd.read_csv(path)
+    raw = pd.read_csv(path, low_memory=False)
     cols = {k: _pick(raw.columns, k) for k in _MATCHERS}
     missing = [k for k, v in cols.items() if v is None]
     if missing:
@@ -60,6 +62,11 @@ def load_sensor_csv(path, pond_id: str | None = None, step_minutes: int = SAMPLE
     if not ok.any():
         raise ValueError(f"{Path(path).name}: no readable timestamps in column {cols['timestamp']!r}")
 
+    # The public files include a small number of malformed/ambiguous historical
+    # timestamps that sort before the actual series. Anchor --max-days to the
+    # first parseable source row, before sorting, so those rows cannot shift the
+    # evaluation window into an empty period.
+    source_start = ts.loc[ok].iloc[0]
     df = pd.DataFrame({"timestamp": ts[ok].to_numpy()})
     for ch in RAW_CHANNELS:
         df[ch] = pd.to_numeric(raw.loc[ok, cols[ch]], errors="coerce").to_numpy()
@@ -72,7 +79,8 @@ def load_sensor_csv(path, pond_id: str | None = None, step_minutes: int = SAMPLE
             "windows assume. Coarser data needs step-aware windows (not built yet)."
         )
     if max_days:
-        df = df[df["timestamp"] < df["timestamp"].min() + pd.Timedelta(days=max_days)]
+        df = df[(df["timestamp"] >= source_start) &
+                (df["timestamp"] < source_start + pd.Timedelta(days=max_days))]
 
     g = df.set_index("timestamp").resample(f"{step_minutes}min").mean().reset_index()
     g.insert(1, "pond_id", pond_id or Path(path).stem)
@@ -90,12 +98,14 @@ def quality_report(df: pd.DataFrame) -> pd.DataFrame:
         with np.errstate(invalid="ignore"):
             oor = np.isfinite(x) & ((x < lo) | (x > hi))
             same = np.r_[False, np.diff(x) == 0]
+        usable = s[np.isfinite(x) & (x >= lo) & (x <= hi)]
         run = pd.Series(same.astype(int)).rolling(7, min_periods=7).sum().to_numpy()
         rows.append({"channel": ch, "pct_missing": round(100 * float((~np.isfinite(x)).mean()), 1),
                      "pct_out_of_range": round(100 * float(oor.mean()), 1),
                      "pct_stuck": round(100 * float((np.nan_to_num(run) >= 7).mean()), 1),
-                     "median": round(float(s.median()), 3),
-                     "typical_spread": round(float(s.quantile(0.75) - s.quantile(0.25)), 3)})
+                     "median": round(float(usable.median()), 3) if len(usable) else np.nan,
+                     "typical_spread": round(float(usable.quantile(0.75) - usable.quantile(0.25)), 3)
+                         if len(usable) else np.nan})
     return pd.DataFrame(rows)
 
 
@@ -138,7 +148,9 @@ def inject_events(df: pd.DataFrame, start, rng: np.random.Generator, rate_per_da
             vals["ammonia_tan"][sl] += rng.uniform(0.8, 1.5) * env
         occupied[s:s + dur] = True
         events.append(dict(event_id=f"{pond}-I{i:03d}", pond_id=pond, kind="anomaly", type=typ, channel="",
-                           start=d["timestamp"].iloc[s], end=d["timestamp"].iloc[s + dur - 1], critical=typ in CRITICAL_TYPES))
+                           start=d["timestamp"].iloc[s], end=d["timestamp"].iloc[s + dur - 1],
+                           critical=typ in CRITICAL_TYPES and
+                           float(np.nanmin(vals["dissolved_oxygen"][sl])) < 2.0))
     vals["dissolved_oxygen"] = np.where(np.isfinite(vals["dissolved_oxygen"]), np.clip(vals["dissolved_oxygen"], 0.1, None), np.nan)
     for c in RAW_CHANNELS:
         d[c] = vals[c]

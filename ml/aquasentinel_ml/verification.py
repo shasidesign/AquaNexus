@@ -59,7 +59,12 @@ def confirm(flags: np.ndarray, fault: np.ndarray, df: pd.DataFrame, cfg: Verific
     confirmed = water & (roll >= cfg.persistence_m)
     if cfg.critical_override:
         do = df["dissolved_oxygen"].to_numpy(float)
-        confirmed = confirmed | ((np.nan_to_num(do, nan=np.inf) < cfg.do_critical) & ~fault)
+        # A fault on another channel (for example pH) must not mask a valid
+        # critical DO measurement. Only the DO reading's own validity matters
+        # to this independent safety override.
+        lo, hi = VALID_RANGE["dissolved_oxygen"]
+        valid_do = np.isfinite(do) & (do >= lo) & (do <= hi)
+        confirmed = confirmed | (valid_do & (do < cfg.do_critical))
     return confirmed
 
 

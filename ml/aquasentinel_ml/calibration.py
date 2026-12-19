@@ -17,6 +17,8 @@ import pandas as pd
 
 from .config import DIEL_PHASE_H, MODEL_CHANNELS, SpeciesProfile
 
+BASELINE_VERSION = "hourly-robust-shrunk-mad-v1"
+
 
 def prior_mean_curve(channel: str, prior) -> np.ndarray:
     hours = np.arange(24) + 0.5

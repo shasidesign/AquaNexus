@@ -1,5 +1,10 @@
 # Real-data evaluation (Stage 10b)
 
+The current fixed-seed results and limitations are maintained in the canonical
+repository document [`../../docs/real-data.md`](../../docs/real-data.md). The
+historical run template below predates that measured rerun; do not treat its
+blank placeholders as current results.
+
 Goal: test the engine on a series that the simulator did not generate, and report it separately from the simulated results.
 
 ## Dataset

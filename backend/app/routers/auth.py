@@ -1,15 +1,18 @@
+from datetime import datetime, timezone
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import ActiveContext, current_context, current_context_optional
-from ..models import Organization, OrganizationMembership, User
+from ..models import Organization, OrganizationMembership, RevokedToken, User
 from ..schemas import OrganizationSummary, Token, UserCreate, UserOut
 from ..security import create_token, hash_password, verify_password
 from ..services.audit import audit
 
+log = logging.getLogger("aquasentinel.auth")
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -56,8 +59,15 @@ def register(body: UserCreate, db: Session = Depends(get_db), ctx: ActiveContext
 
 @router.post("/login", response_model=Token)
 def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == form.username.lower()))
-    if not user or not verify_password(form.password, user.password_hash):
+    email = form.username.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    if not user or not user.is_active or not verify_password(form.password, user.password_hash):
+        if user is not None:
+            orgs_for_audit = _org_summaries(db, user.id)
+            if orgs_for_audit:
+                audit(db, user, "auth.login_failed", organization_id=orgs_for_audit[0].id)
+                db.commit()
+        log.warning("Authentication failed for user_id=%s", user.id if user else "unknown")
         raise HTTPException(401, "Incorrect email or password")
     orgs = _org_summaries(db, user.id)
     if not orgs:
@@ -79,7 +89,22 @@ def select_organization(organization_id: int, ctx: ActiveContext = Depends(curre
         OrganizationMembership.organization_id == organization_id))
     if membership is None:
         raise HTTPException(404, "Organization not found")
+    audit(db, ctx.user, "auth.select_organization", str(organization_id), organization_id)
+    db.commit()
     return _token(db, ctx.user, organization_id)
+
+
+@router.post("/logout")
+def logout(ctx: ActiveContext = Depends(current_context), db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    if ctx.token_jti:
+        expires_at = datetime.fromtimestamp(ctx.token_exp, tz=timezone.utc) if ctx.token_exp else now
+        if db.get(RevokedToken, ctx.token_jti) is None:
+            db.add(RevokedToken(jti=ctx.token_jti, user_id=ctx.user.id, expires_at=expires_at, revoked_at=now))
+    db.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
+    audit(db, ctx.user, "auth.logout", organization_id=ctx.organization.id)
+    db.commit()
+    return {"status": "logged_out"}
 
 
 @router.get("/me", response_model=UserOut)

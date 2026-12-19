@@ -41,6 +41,18 @@ def test_tuning_desensitises(clean):
     assert eng.gate_threshold > before
 
 
+def test_false_alarm_feedback_ignores_invalid_and_critical_readings(clean):
+    eng = PondEngine().fit(clean[clean["timestamp"] < "2026-01-11"])
+    sample = clean.iloc[:2].copy().reset_index(drop=True)
+    sample.loc[0, "dissolved_oxygen"] = 1.0
+    sample.loc[1, "ammonia_tan"] = 1000.0
+    before_threshold = eng.gate_threshold
+    before_mean = eng.calibrator.mu_["dissolved_oxygen"].copy()
+    eng.tune_false_alarm(sample)
+    assert eng.gate_threshold == before_threshold
+    np.testing.assert_array_equal(eng.calibrator.mu_["dissolved_oxygen"], before_mean)
+
+
 def test_requires_fit():
     with pytest.raises(RuntimeError):
         PondEngine().process(pd.DataFrame())

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from scipy.signal import lfilter
 
-from .config import RAW_CHANNELS, SAMPLE_MINUTES, SAMPLES_PER_DAY
+from .config import RAW_CHANNELS, SAMPLE_MINUTES, SAMPLES_PER_DAY, SpeciesProfile
 
 ANOMALY_TYPES = ["do_crash", "ph_swing", "ammonia_spike", "temp_shock", "compound"]
 CRITICAL_TYPES = {"do_crash", "compound"}
@@ -153,7 +153,8 @@ def simulate_pond(profile, days, start, rng, anomaly_rate=0.2, fault_rate=0.2, a
         anomaly_type[sl] = typ
         events.append(
             dict(event_id=f"{profile.pond_id}-A{i:03d}", pond_id=profile.pond_id, kind="anomaly", type=typ,
-                 channel="", start=ts[s], end=ts[s + dur - 1], critical=typ in CRITICAL_TYPES)
+                 channel="", start=ts[s], end=ts[s + dur - 1],
+                 critical=typ in CRITICAL_TYPES and float(np.min(vals["dissolved_oxygen"][sl])) < SpeciesProfile().do_critical)
         )
     vals["dissolved_oxygen"] = np.clip(vals["dissolved_oxygen"], 0.1, None)
 

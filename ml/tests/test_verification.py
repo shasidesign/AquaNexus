@@ -31,6 +31,26 @@ def test_critical_override_alerts_immediately():
     assert c[20] and c.sum() == 1
 
 
+def test_critical_do_is_not_masked_by_an_unrelated_sensor_fault():
+    df, cfg = _df(), VerificationConfig()
+    df.loc[20, "dissolved_oxygen"] = 1.0
+    df.loc[20:21, "ph"] = np.nan
+    fault = sensor_fault_mask(df, cfg)
+    confirmed = confirm(np.zeros(40, bool), fault, df, cfg)
+    assert fault[20]
+    assert confirmed[20]
+    alerts = build_alerts(df, confirmed, fault, cfg)
+    assert set(alerts["kind"]) == {"water", "sensor"}
+
+
+def test_invalid_do_is_not_interpreted_as_a_critical_water_measurement():
+    df, cfg = _df(), VerificationConfig()
+    df.loc[20, "dissolved_oxygen"] = np.nan
+    fault = sensor_fault_mask(df, cfg)
+    confirmed = confirm(np.zeros(40, bool), fault, df, cfg)
+    assert not confirmed[20]
+
+
 def test_stuck_and_missing_are_faults_not_water_alerts():
     df, cfg = _df(), VerificationConfig()
     df.loc[10:20, "ph"] = 7.8           # stuck

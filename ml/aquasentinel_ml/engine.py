@@ -16,6 +16,7 @@ _HARM = {  # channel -> direction that actually hurts fish (None = both)
     "dissolved_oxygen": "below", "do_sat_pct": "below", "nh3_unionized": "above",
     "ammonia_tan": "above", "ph": None, "temperature": None,
 }
+ENGINE_VERSION = "pond-engine-v1"
 
 
 def harm_gate(z: pd.DataFrame, thr: float) -> np.ndarray:
@@ -114,7 +115,19 @@ class PondEngine:
         return sorted(out, key=lambda r: -abs(r["peak_z"]))[:top]
 
     def tune_false_alarm(self, df: pd.DataFrame) -> None:
-        """Operator marked an alert as a false alarm: absorb those readings as normal and desensitise slightly."""
-        if self.mode == "calibrated" and len(df):
-            self.calibrator.partial_update(self._prep(df), alpha=0.05)
+        """Learn only from physically valid, non-critical readings the operator reviewed."""
+        if self.mode != "calibrated" or not len(df):
+            return
+        clean = self._prep(df)
+        valid = np.ones(len(clean), dtype=bool)
+        for channel in RAW_CHANNELS:
+            lo, hi = VALID_RANGE[channel]
+            values = clean[channel].to_numpy(float)
+            valid &= np.isfinite(values) & (values >= lo) & (values <= hi)
+        # Operator feedback may be mistaken. Never absorb a safety-critical DO
+        # event into the baseline, even if its alert was marked false-positive.
+        valid &= clean["dissolved_oxygen"].to_numpy(float) >= self.vcfg.do_critical
+        reviewed = clean.loc[valid]
+        if len(reviewed):
+            self.calibrator.partial_update(reviewed, alpha=0.05)
             self.gate_threshold = min(self.gate_threshold + 0.25, 4.0)

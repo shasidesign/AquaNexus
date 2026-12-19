@@ -1,0 +1,12 @@
+﻿import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { api } from '../src/api'
+import { PondWorkspace } from '../src/PondWorkspace'
+vi.mock('../src/api',async()=>({...await vi.importActual('../src/api'),api:vi.fn()}))
+const apiMock=vi.mocked(api)
+afterEach(()=>{cleanup();vi.resetAllMocks()})
+const pond={id:9,farm_id:2,name:'Blue pond',species:'carp',life_stage:null,operational_priority:'normal' as const}
+describe('pond workspace integration',()=>{
+ it('loads current readings, forecast, risk factors, health, alerts and recommendations using API response envelopes',async()=>{apiMock.mockImplementation(async(path:string)=>{if(path.includes('/readings'))return [{ts:new Date().toISOString(),temperature:25,dissolved_oxygen:2.2,ph:7.5,ammonia_tan:0.1,quality:'ok',is_simulated:false}] as never;if(path.includes('/forecasts'))return {items:[],total:0} as never;if(path.endsWith('/factors'))return {pond_id:9,assessment_id:1,items:[{id:1,type:'current_measurement',parameter:'dissolved_oxygen',observed_value:1.8,unit:'mg/L',explanation:'Below safety floor'}]} as never;if(path.includes('/baseline'))return {ready:true,confidence:.8,band:[]} as never;if(path.includes('/health/ponds'))return {scope_type:'pond',gateway:null,sensors:[],active_events:0} as never;if(path.startsWith('/alerts'))return [] as never;if(path.includes('/recommendations'))return {items:[{suggested_action:'Inspect aeration',priority:'high',confidence:.8}]} as never;if(path.endsWith('/status'))return {health:'critical',latest:{ts:new Date().toISOString(),dissolved_oxygen:2.2},engine:{critical_do_mg_l:2.5}} as never;return {} as never});render(<PondWorkspace pond={pond} token="t" role="admin" onBack={()=>{}}/>);expect(await screen.findByText(/DISSOLVED OXYGEN/)).toBeTruthy();await waitFor(()=>expect(screen.getByText(/below the configured 2.5 mg\/L threshold/)).toBeTruthy());expect(screen.getByText(/Below safety floor/)).toBeTruthy();expect(screen.getByText('Inspect aeration')).toBeTruthy()})
+ it('renders loading and API error states',async()=>{apiMock.mockImplementation(async()=>{throw new Error('service unavailable')});render(<PondWorkspace pond={pond} token="t" role="operator" onBack={()=>{}}/>);expect(screen.getByText(/Loading pond records/)).toBeTruthy();expect(await screen.findByRole('alert')).toBeTruthy();expect(screen.getByText(/service unavailable/)).toBeTruthy()})
+})

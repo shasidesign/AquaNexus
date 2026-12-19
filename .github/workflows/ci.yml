@@ -38,9 +38,30 @@ jobs:
           node-version: 22
       - run: cd mobile && npm ci --no-audit --no-fund && npm run typecheck
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cd web && npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run lint && npm run build
+
   docker:
     needs: [ml, backend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f backend/Dockerfile -t aquasentinel-api .
+      - name: Validate Docker Compose config
+        run: |
+          POSTGRES_PASSWORD=ci-placeholder JWT_SECRET=ci-placeholder-32-bytes-minimum-val \
+          DEVICE_TOKEN_PEPPER=ci-placeholder-32-bytes-minimum-val \
+          MQTT_CALLBACK_SECRET=ci-placeholder-32-bytes-minimum-val \
+          MQTT_WORKER_PASSWORD=ci-placeholder-32-bytes-minimum-val \
+          MQTT_MANAGEMENT_KEY=ci-key MQTT_MANAGEMENT_SECRET=ci-placeholder-32-bytes-minimum-val \
+          MQTT_NODE_COOKIE=ci-node-cookie-placeholder-32-chars \
+          MQTT_CERT_DIR=./secrets/mqtt EMQX_API_KEYS_FILE=./.env.example \
+          docker compose config --quiet

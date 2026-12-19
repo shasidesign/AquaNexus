@@ -8,6 +8,7 @@ RUN pip install /srv/ml -r /srv/backend/requirements.txt
 COPY backend /srv/backend
 WORKDIR /srv/backend
 RUN useradd --create-home app && chown -R app /srv
+RUN mkdir -p /var/lib/aquanexus/forecast-models && chown -R app:app /var/lib/aquanexus
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

@@ -54,6 +54,28 @@ def test_coarse_cadence_is_refused(tmp_path):
         load_sensor_csv(p)
 
 
+def test_max_days_is_anchored_to_first_source_row_not_an_earlier_bad_timestamp(tmp_path):
+    p = tmp_path / "bad-early-date.csv"
+    _write_csv(p, days=3)
+    raw = pd.read_csv(p)
+    bad = raw.iloc[[0]].copy()
+    bad["created_at"] = "2021-01-11 00:00:00 CET"
+    raw = pd.concat([raw, bad], ignore_index=True)
+    raw.to_csv(p, index=False)
+    df = load_sensor_csv(p, max_days=1)
+    assert df["timestamp"].min() >= pd.Timestamp("2026-03-01")
+    assert df["timestamp"].max() < pd.Timestamp("2026-03-02")
+
+
+def test_loader_accepts_known_misspelled_dissolved_oxygen_header(tmp_path):
+    p = tmp_path / "misspelled.csv"
+    frame = pd.DataFrame({"created_at": ["2026-03-01 00:00:00 UTC"],
+        "Temperature(C)": [25], "DISOLVED OXYGEN": [6.5], "pH": [7.5], "Ammonia": [0.2]})
+    frame.to_csv(p, index=False)
+    df = load_sensor_csv(p)
+    assert df["dissolved_oxygen"].iloc[0] == 6.5
+
+
 def test_missing_column_is_explained(tmp_path):
     p = tmp_path / "bad.csv"
     pd.DataFrame({"created_at": ["2026-03-01 00:00:00"], "pH": [7.5]}).to_csv(p, index=False)

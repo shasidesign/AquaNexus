@@ -1,0 +1,11 @@
+# Add this file only for a hosted AquaNexus deployment requiring a commercial EMQX license.
+services:
+  broker:
+    environment:
+      EMQX_LICENSE__KEY: '"file:///run/secrets/emqx_license"'
+    secrets:
+      - emqx_license
+
+secrets:
+  emqx_license:
+    file: ${EMQX_LICENSE_FILE:?set EMQX_LICENSE_FILE in .env for hosted deployment}

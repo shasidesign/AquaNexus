@@ -29,6 +29,45 @@ What the code does about it:
 - Calibration and test windows are chosen from days that have usable oxygen data (at least 50% of bins), so an outage cannot become the "first 7 days".
 - Pond-weeks are counted from observed days only.
 
+## Current rerun (2026-12-18)
+
+Command: `python run_real.py --files "..\data\archive\IoT*csv" --histories 1 3 7 --test-days 14 --max-days 40`,
+fixed seed 0. Seven ponds contributed to the fixed-threshold rows. Five ponds
+contributed to calibrated methods for 1- and 3-day histories; six contributed
+for 7 days. The smaller calibrated sample is due to insufficient valid fit or
+test history, not a matched cohort. Pond 8 was rejected because it is daily
+sampled; ponds 10–12 did not have enough observed oxygen coverage for a
+14-day test after header aliases were normalized.
+
+Table A, unlabelled source data (alerts/week):
+
+| History | Fixed thresholds water | Calibrated IF water | Calibrated AE water | Calibrated sensor alerts/week |
+|---:|---:|---:|---:|---:|
+| 1 day | 18.50 | 8.00 | 7.90 | 15.70 |
+| 3 days | 18.50 | 6.40 | 6.00 | 15.70 |
+| 7 days | 18.50 | 6.00 | 6.00 | 15.42 |
+
+Table B, injected events over real backgrounds (not real incident labels):
+
+| History | Method | Injected events | Recall | Unexplained alerts/week | Missed critical DO | Median delay (min) |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 day | Fixed thresholds | 26 | 0.923 | 16.57 | 0 | 0.0 |
+| 1 day | Calibrated IF | 19 | 0.421 | 7.30 | 0 | 90.0 |
+| 1 day | Calibrated AE | 19 | 0.474 | 7.00 | 0 | 45.0 |
+| 3 days | Fixed thresholds | 23 | 0.870 | 16.14 | 0 | 0.0 |
+| 3 days | Calibrated IF | 17 | 0.529 | 5.80 | 0 | 60.0 |
+| 3 days | Calibrated AE | 17 | 0.529 | 5.30 | 0 | 48.8 |
+| 7 days | Fixed thresholds | 27 | 0.926 | 16.43 | 0 | 0.0 |
+| 7 days | Calibrated IF | 24 | 0.458 | 5.58 | 0 | 195.0 |
+| 7 days | Calibrated AE | 24 | 0.500 | 5.42 | 0 | 90.0 |
+
+This single-seed run shows fewer unexplained alerts for calibrated methods,
+with lower injected-event recall and sometimes longer delay. The tested
+success targets are not all met. It is not evidence of real-farm accuracy.
+The source rows remain unlabelled and the ammonia measurement is only a proxy;
+the injected-event figures measure sensitivity to the specified synthetic
+perturbations on these backgrounds.
+
 ## Steps
 1. Download the dataset and put the CSV files in a folder called `data` in the project root. Do not commit them: `Add-Content .gitignore "data/"`.
 2. Look at one file first:

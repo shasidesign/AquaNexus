@@ -1,4 +1,4 @@
-﻿
+
 name: deploy
 
 on:
@@ -26,10 +26,12 @@ jobs:
           cd /opt/aquasentinel
 
           git pull --ff-only
-          docker compose build api
-          docker compose up -d db
-          docker compose run --rm api alembic upgrade head
-          docker compose up -d api caddy
+          docker compose build api mqtt-worker health-worker forecast-worker risk-worker notification-worker
+          docker compose up -d db broker
+          mkdir -p ./backups
+          docker compose exec -T db pg_dump -U "${POSTGRES_USER:-aqua}" -d "${POSTGRES_DB:-aquasentinel}" -Fc > "./backups/pre_deploy_$(date +%Y%m%d_%H%M%S).dump"
+          docker compose run --rm --no-deps api alembic upgrade head
+          docker compose up -d api mqtt-worker health-worker forecast-worker risk-worker notification-worker caddy
 
           for i in $(seq 1 24); do
             if curl -fsS http://127.0.0.1:8000/health; then
