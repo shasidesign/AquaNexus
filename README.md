@@ -1,6 +1,9 @@
 # AquaNexus
 
 **Smart aquaculture monitoring and water-quality risk detection.**
+git add README.md
+git commit -m "Add live demo link to README"
+git push origin main
 
 AquaSentinel is a multi-tenant aquaculture monitoring platform designed to help fish farmers monitor pond water quality, identify abnormal conditions and respond to potential risks.
 
